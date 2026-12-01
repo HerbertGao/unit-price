@@ -19,7 +19,7 @@
     "@unit-price/core": "workspace:*",
     "@unit-price/db": "workspace:*",
     "agents": "^0.34.0",
-    "ai": "^7.0.179",
+    "ai": "^7.0.183",
     "hono": "^4.13.19",
     "zod": "^4.6.7"
   },
