@@ -25,8 +25,8 @@
     "react-dom": "18.3.1"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.16",
-    "@babel/preset-react": "^7.24.0",
+    "@babel/core": "^7.29.17",
+    "@babel/preset-react": "^7.29.17",
     "@tarojs/cli": "4.3.3",
     "esbuild": "^0.28.2",
     "@tarojs/webpack5-runner": "4.3.3",
