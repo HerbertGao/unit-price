@@ -20,7 +20,7 @@
     "@unit-price/db": "workspace:*",
     "agents": "^0.35.0",
     "ai": "^7.1.4",
-    "hono": "^4.13.23",
+    "hono": "^5.0.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
