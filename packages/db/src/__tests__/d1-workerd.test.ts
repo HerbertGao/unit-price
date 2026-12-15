@@ -80,7 +80,25 @@ describe('D1 platform semantics (real workerd)', () => {
   let out: WorkerResult;
 
   beforeAll(async () => {
-    mf = new Miniflare({ modules: true, script, d1Databases: { DB: 'test-db' } });
+    mf = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: 'd1-workerd-test',
+            compatibilityDate: '2025-06-01',
+            manifest: {
+              mainModule: 'd1-workerd-test.mjs',
+              modules: {
+                'd1-workerd-test.mjs': { type: 'esm', contents: script },
+              },
+            },
+            env: {
+              DB: { type: 'd1', id: 'test-db' },
+            },
+          },
+        },
+      ],
+    });
     const res = await mf.dispatchFetch('http://localhost/');
     out = (await res.json()) as WorkerResult;
   }, 30_000);
