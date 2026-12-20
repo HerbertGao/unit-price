@@ -23,7 +23,7 @@ concurrency:
 jobs:
   warm:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       # Pin aliyun-cli to a specific version + verify sha256 (NO -latest-). Bump
       # version + sha together from the release's SHASUMS256.txt.
@@ -61,15 +61,18 @@ jobs:
       - name: Refresh CDN URLs
         run: |
           set -euo pipefail
-          DOMAIN="unit-price.herbert-dev.cn"
-          PATHS=(rankings categories)
+          BASE="https://unit-price.herbert-dev.cn"
+          URLS=(
+            "${BASE}/rankings"
+            "${BASE}/categories"
+          )
 
           wait_refresh_complete() {
             local task_id="$1" label="$2"
-            local attempt=1 max_attempts=30
+            local attempt=1 max_attempts=36
             while [ "$attempt" -le "$max_attempts" ]; do
               status=$(timeout 30 aliyun cdn DescribeRefreshTasks \
-                --TaskId "$task_id" --ObjectType file --output json \
+                --TaskId "$task_id" --ObjectType file \
                 | python3 -c 'import json,sys; d=json.load(sys.stdin); tasks=d.get("Tasks",{}).get("CDNTask",[]); tasks=tasks if isinstance(tasks,list) else ([tasks] if tasks else []); tid=sys.argv[1]; print(next((t.get("Status","") for t in tasks if str(t.get("TaskId"))==tid), "Pending"))' \
                 "$task_id")
               echo "refresh wait: $label task=$task_id status=${status:-unknown} attempt=$attempt/$max_attempts"
@@ -84,32 +87,28 @@ jobs:
             return 1
           }
 
+          # No submit retry: a timed-out CLI call may already have queued a task;
+          # duplicating would risk a late second purge after push.
           fail=0; total=0
-          for path in "${PATHS[@]}"; do
+          for u in "${URLS[@]}"; do
             total=$((total+1))
-            object_path="${DOMAIN}/${path}"
-            echo "refresh: https://${object_path}"
+            echo "refresh: $u"
             if ! refresh_out=$(timeout 60 aliyun cdn RefreshObjectCaches \
-              --ObjectType File --ObjectPath "$object_path" --output json 2>&1); then
+              --ObjectType File --ObjectPath "$u" 2>&1); then
               echo "$refresh_out"
-              sleep 2
-              if ! refresh_out=$(timeout 60 aliyun cdn RefreshObjectCaches \
-                --ObjectType File --ObjectPath "$object_path" --output json 2>&1); then
-                echo "$refresh_out"
-                echo "WARN refresh submit failed: $object_path"
-                fail=$((fail+1))
-                continue
-              fi
+              echo "ERROR refresh submit failed: $u"
+              fail=$((fail+1))
+              continue
             fi
             task_id=$(printf '%s' "$refresh_out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["RefreshTaskId"])')
-            echo "refresh submitted: $object_path RefreshTaskId=$task_id"
-            if ! wait_refresh_complete "$task_id" "$object_path"; then
+            echo "refresh submitted: $u RefreshTaskId=$task_id"
+            if ! wait_refresh_complete "$task_id" "$u"; then
               fail=$((fail+1))
               continue
             fi
           done
           echo "refreshed $((total-fail))/$total"
-          if [ "$fail" -eq "$total" ]; then echo "ALL refreshes failed"; exit 1; fi
+          if [ "$fail" -gt 0 ]; then echo "refresh step had $fail failure(s); not warming"; exit 1; fi
 
       # Push each URL independently (per-URL isolation + task-id), one bounded
       # retry per URL to absorb transient throttle/5xx. ObjectPath = full URL incl.
