@@ -1,10 +1,12 @@
 name: CDN Warm
 
-# Periodically push the public-read CDN URLs into domestic Aliyun POPs via
-# PushObjectCache (domestic-scope domain — an overseas runner curl cannot heat
-# it). best-effort: shrinks the cold window after TTL expiry / LRU eviction, does
-# NOT guarantee "never cold". cron is non-on-the-hour and 12h apart (the on-hour
-# slot is GH's most-dropped); workflow_dispatch is the manual / liveness fallback.
+# Periodically refresh then push the public-read CDN URLs into domestic Aliyun
+# POPs (domestic-scope domain — an overseas runner curl cannot heat it).
+# PushObjectCache alone does not replace still-fresh edge objects (max-age 86400),
+# so each run purges the two bare URLs first, waits for refresh to complete, then
+# prefetches. best-effort: shrinks stale and cold windows, does NOT guarantee
+# "never cold". cron is non-on-the-hour and 12h apart (the on-hour slot is GH's
+# most-dropped); workflow_dispatch is the manual / liveness fallback.
 on:
   schedule:
     - cron: '17 8,20 * * *' # 16:17 / 04:17 Asia/Shanghai
@@ -53,9 +55,65 @@ jobs:
           : "${AK_SECRET:?missing secret ALIYUN_ACCESS_KEY_SECRET}"
           aliyun configure set --mode AK --access-key-id "$AK_ID" --access-key-secret "$AK_SECRET" --region cn-hangzhou
 
+      # Purge each URL independently before prefetch. Order must stay refresh →
+      # push; reversing would invalidate the object just prefetched. ObjectType=File
+      # matches the two bare cache keys the miniapp requests.
+      - name: Refresh CDN URLs
+        run: |
+          set -euo pipefail
+          DOMAIN="unit-price.herbert-dev.cn"
+          PATHS=(rankings categories)
+
+          wait_refresh_complete() {
+            local task_id="$1" label="$2"
+            local attempt=1 max_attempts=30
+            while [ "$attempt" -le "$max_attempts" ]; do
+              status=$(timeout 30 aliyun cdn DescribeRefreshTasks \
+                --TaskId "$task_id" --ObjectType file --output json \
+                | python3 -c 'import json,sys; d=json.load(sys.stdin); tasks=d.get("Tasks",{}).get("CDNTask",[]); tasks=tasks if isinstance(tasks,list) else ([tasks] if tasks else []); tid=sys.argv[1]; print(next((t.get("Status","") for t in tasks if str(t.get("TaskId"))==tid), "Pending"))' \
+                "$task_id")
+              echo "refresh wait: $label task=$task_id status=${status:-unknown} attempt=$attempt/$max_attempts"
+              case "$status" in
+                Complete) return 0 ;;
+                Failed) echo "ERROR refresh failed: $label task=$task_id"; return 1 ;;
+              esac
+              sleep 10
+              attempt=$((attempt+1))
+            done
+            echo "ERROR refresh timed out after ${max_attempts} attempts: $label task=$task_id"
+            return 1
+          }
+
+          fail=0; total=0
+          for path in "${PATHS[@]}"; do
+            total=$((total+1))
+            object_path="${DOMAIN}/${path}"
+            echo "refresh: https://${object_path}"
+            if ! refresh_out=$(timeout 60 aliyun cdn RefreshObjectCaches \
+              --ObjectType File --ObjectPath "$object_path" --output json 2>&1); then
+              echo "$refresh_out"
+              sleep 2
+              if ! refresh_out=$(timeout 60 aliyun cdn RefreshObjectCaches \
+                --ObjectType File --ObjectPath "$object_path" --output json 2>&1); then
+                echo "$refresh_out"
+                echo "WARN refresh submit failed: $object_path"
+                fail=$((fail+1))
+                continue
+              fi
+            fi
+            task_id=$(printf '%s' "$refresh_out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["RefreshTaskId"])')
+            echo "refresh submitted: $object_path RefreshTaskId=$task_id"
+            if ! wait_refresh_complete "$task_id" "$object_path"; then
+              fail=$((fail+1))
+              continue
+            fi
+          done
+          echo "refreshed $((total-fail))/$total"
+          if [ "$fail" -eq "$total" ]; then echo "ALL refreshes failed"; exit 1; fi
+
       # Push each URL independently (per-URL isolation + task-id), one bounded
       # retry per URL to absorb transient throttle/5xx. ObjectPath = full URL incl.
-      # query string IS the cache key heated into domestic POPs.
+      # scheme (same cache key the miniapp requests).
       #
       # Exactly two URLs, and the list is no longer derived from the cohort set:
       # `/rankings` takes no parameters and returns the whole board, so a
