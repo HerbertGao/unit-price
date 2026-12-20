@@ -286,7 +286,9 @@ aliyun cdn DeleteSpecificConfig \
 
 ### 刷新、预热与验收
 
-客户端只请求两个裸 URL。数据或编码配置变更后的固定顺序为:
+客户端只请求两个裸 URL。定时 **CDN Warm** workflow 每 12 小时已对 `/rankings`、`/categories` 自动执行同样的「先 refresh、再 push」;日常山姆上报后可依赖该调度使边缘追平,无需每次手工 purge。编码/回源配置变更或需立即生效时,仍按下列顺序手工执行。
+
+数据或编码配置变更后的固定顺序为:
 
 1. 源站/回源配置完成并确认 active。
 2. 分别对 `/rankings`、`/categories` 执行 `RefreshObjectCaches --ObjectType File`,用 `DescribeRefreshTaskById` 等到 `Complete`。

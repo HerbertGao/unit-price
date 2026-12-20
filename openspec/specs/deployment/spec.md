@@ -165,13 +165,13 @@ LLM 配置（`OPENROUTER_API_KEY` 等）必须**经显式传入的 env 对象**�
   - `/rankings?limit=20&offset=0&category=beer`
   - `/rankings?limit=20&offset=0&category=sake-fruit-wine`。
 - **频率 ≤ 边缘 TTL,且充分性经实测**:间隔必须 ≤ TTL(当前 1 天)。「预热是否刷新仍新鲜对象的 TTL」官方未文档化,必须实测判定是 (a) 只补已过期/驱逐对象,还是 (b) 总是回源并重置 TTL;不得在实测前断言 (b)。
-- **凭据最小权限 + 失败隔离 + 每 URL 独立 + 全失败可见**:周期性预热任务的 RAM 子账号仅授 `cdn:PushObjectCache`。**形状变更部署所需的 purge 是另一件事**:它需要 `cdn:RefreshObjectCaches`,由**人工执行的发布凭据**承担,不得并进那个周期性任务的 AK——把刷新权授给一个每 12 小时自动跑的 job,意味着任何一次该 job 的缺陷都能清空线上缓存。两者都必须密文注入、不入库;单 URL 失败不影响线上、逐 URL 独立尝试并记 task id;**全部 URL 失败时任务必须以非零退出可见**,不得吞错致 job 静默变绿。URL 数由 17 收敛到 2 后该要求不得放松:两条同时失败意味着首屏与分类树一起冷。
+- **凭据最小权限 + 失败隔离 + 每 URL 独立 + 全失败可见**:周期性 CDN Warm 任务的 RAM 子账号仅授 `cdn:RefreshObjectCaches` 与 `cdn:PushObjectCache`(及查询任务状态所需的同域只读 Describe* 动作);仍不得使用主账号 AK。因 `PushObjectCache` 不会覆盖尚未过期的边缘对象,该 job **必须先**对 `/rankings` 与 `/categories` 做 File 刷新并等到 `Complete`,再预热。凭据密文注入、不入库;单 URL 失败不影响线上、逐 URL 独立尝试并记 task id;**全部 URL 失败时任务必须以非零退出可见**,不得吞错致 job 静默变绿。
 - **存活可核对**:GH `schedule` 在仓库 60 天无活动后会被自动停用且漏跑不告警,必须有**命名周期**的人工核对或成功心跳,不得把「仓库活跃」当存活保证。
 
 #### 场景:定时预热缩小(而非消除)冷窗口
 
-- **当** 周期性预热任务触发并对各热 URL 调 `PushObjectCache`
-- **那么** 冷 MISS 窗口在调度成功时 ≈ ≤ 预热间隔;不得断言「首个用户永不吃冷 MISS」——cron 可被跳过、LRU 驱逐亦可发生
+- **当** 周期性 CDN Warm 任务触发
+- **那么** 必须先对各热 URL 调 `RefreshObjectCaches`(File)并等到 `Complete`,再调 `PushObjectCache`;冷 MISS 窗口在调度成功时 ≈ ≤ 预热间隔;不得断言「首个用户永不吃冷 MISS」——cron 可被跳过、LRU 驱逐亦可发生
 
 #### 场景:domestic scope 下只认 PushObjectCache
 
@@ -192,5 +192,5 @@ LLM 配置（`OPENROUTER_API_KEY` 等）必须**经显式传入的 env 对象**�
 
 #### 场景:凭据最小权限、失败隔离、存活可核对
 
-- **当** 预热任务运行(含单 URL 失败 / 全部失败 / 整体漏跑 / cron 被停用)
-- **那么** 周期任务凭据仅 `cdn:PushObjectCache`,**不含** `cdn:RefreshObjectCaches`(后者属人工发布凭据);单 URL 失败不影响线上、逐 URL 独立尝试并记 task id;全部失败必须非零退出可见;必须有命名周期的人工核对或心跳
+- **当** CDN Warm 任务运行(含单 URL 失败 / 全部失败 / 整体漏跑 / cron 被停用)
+- **那么** 周期任务凭据仅 `cdn:RefreshObjectCaches` + `cdn:PushObjectCache`(及 Describe 任务状态);单 URL 失败不影响线上、逐 URL 独立尝试并记 task id;全部失败必须非零退出可见;必须有命名周期的人工核对或心跳

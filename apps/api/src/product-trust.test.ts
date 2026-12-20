@@ -270,11 +270,16 @@ describe('GET /products/:id', () => {
     expect(((await parse.json()) as { error: string }).error).toBe('auth-missing');
   });
 
-  it('leaves the CDN warm list on /rankings and /categories', () => {
+  it('refreshes then warms /rankings and /categories in the CDN workflow', () => {
     const yml = readFileSync(
       resolve(dirname(fileURLToPath(import.meta.url)), '../../../.github/workflows/cdn-warm.yml'),
       'utf8',
     );
+    expect(yml).toContain('Refresh then warm CDN URLs');
+    expect(yml).toContain('RefreshObjectCaches');
+    expect(yml).toContain('DescribeRefreshTasks');
+    expect(yml).toContain('--ObjectType File');
+    expect(yml.indexOf('wait_refresh_complete')).toBeLessThan(yml.indexOf('push_url'));
     expect(yml).toContain('"${BASE}/rankings"');
     expect(yml).toContain('"${BASE}/categories"');
     expect(yml).not.toContain('/products');
