@@ -55,10 +55,11 @@ jobs:
           : "${AK_SECRET:?missing secret ALIYUN_ACCESS_KEY_SECRET}"
           aliyun configure set --mode AK --access-key-id "$AK_ID" --access-key-secret "$AK_SECRET" --region cn-hangzhou
 
-      # Purge each URL independently before prefetch. Order must stay refresh →
-      # push; reversing would invalidate the object just prefetched. ObjectType=File
-      # matches the two bare cache keys the miniapp requests.
-      - name: Refresh CDN URLs
+      # Per URL: purge (refresh + wait) then push before touching the next URL.
+      # Order must stay refresh → push; reversing would invalidate the object just
+      # prefetched. A failed refresh skips push for that URL only; successful
+      # refreshes still prefetch immediately so a purged URL is not left cold.
+      - name: Refresh then warm CDN URLs
         run: |
           set -euo pipefail
           BASE="https://unit-price.herbert-dev.cn"
@@ -87,70 +88,48 @@ jobs:
             return 1
           }
 
-          # No submit retry: a timed-out CLI call may already have queued a task;
-          # duplicating would risk a late second purge after push.
-          fail=0; total=0
+          push_url() {
+            local u="$1"
+            echo "push: $u"
+            if timeout 60 aliyun cdn PushObjectCache --ObjectPath "$u" \
+              --WithHeader '{"Accept-Encoding":[" "]}'; then
+              return 0
+            fi
+            sleep 2
+            if timeout 60 aliyun cdn PushObjectCache --ObjectPath "$u" \
+              --WithHeader '{"Accept-Encoding":[" "]}'; then
+              return 0
+            fi
+            echo "WARN push failed: $u"
+            return 1
+          }
+
+          # No refresh submit retry: a timed-out CLI call may already have queued a
+          # task; duplicating would risk a late second purge after push.
+          refresh_fail=0; push_fail=0; pushed=0; total=${#URLS[@]}
           for u in "${URLS[@]}"; do
-            total=$((total+1))
             echo "refresh: $u"
             if ! refresh_out=$(timeout 60 aliyun cdn RefreshObjectCaches \
               --ObjectType File --ObjectPath "$u" 2>&1); then
               echo "$refresh_out"
               echo "ERROR refresh submit failed: $u"
-              fail=$((fail+1))
+              refresh_fail=$((refresh_fail+1))
               continue
             fi
             task_id=$(printf '%s' "$refresh_out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["RefreshTaskId"])')
             echo "refresh submitted: $u RefreshTaskId=$task_id"
             if ! wait_refresh_complete "$task_id" "$u"; then
-              fail=$((fail+1))
+              refresh_fail=$((refresh_fail+1))
               continue
             fi
+            if push_url "$u"; then pushed=$((pushed+1)); else push_fail=$((push_fail+1)); fi
           done
-          echo "refreshed $((total-fail))/$total"
-          if [ "$fail" -gt 0 ]; then echo "refresh step had $fail failure(s); not warming"; exit 1; fi
-
-      # Push each URL independently (per-URL isolation + task-id), one bounded
-      # retry per URL to absorb transient throttle/5xx. ObjectPath = full URL incl.
-      # scheme (same cache key the miniapp requests).
-      #
-      # Exactly two URLs, and the list is no longer derived from the cohort set:
-      # `/rankings` takes no parameters and returns the whole board, so a
-      # `?category=` / `?limit=` / `?offset=` variant is a SECOND cache object
-      # holding a byte-identical body. Warming those would re-create the 17-key
-      # fan-out this endpoint was reshaped to collapse — and each copy is now the
-      # full snapshot rather than one page.
-      - name: Warm CDN URLs
-        run: |
-          set -euo pipefail
-          BASE="https://unit-price.herbert-dev.cn"
-
-          URLS=(
-            "${BASE}/rankings"
-            "${BASE}/categories"
-          )
-
-          # `timeout 60` bounds EACH push: a hung CLI call → SIGTERM → non-zero →
-          # caught by `if !` → retry/fail, so one stall can't block the rest of the
-          # loop or burn the whole job timeout (completes per-URL isolation, which
-          # otherwise only covers non-zero exits, not hangs).
-          fail=0; total=0
-          for u in "${URLS[@]}"; do
-            total=$((total+1))
-            echo "push: $u"
-            if ! timeout 60 aliyun cdn PushObjectCache --ObjectPath "$u" \
-              --WithHeader '{"Accept-Encoding":[" "]}'; then
-              sleep 2
-              if ! timeout 60 aliyun cdn PushObjectCache --ObjectPath "$u" \
-                --WithHeader '{"Accept-Encoding":[" "]}'; then
-                echo "WARN push failed: $u"; fail=$((fail+1)); continue
-              fi
-            fi
-          done
-          echo "pushed $((total-fail))/$total"
-          # All failed -> red (AK expired / RAM revoked / CLI changed must not go
-          # silently green). Partial failure stays green + warns (per-URL self-heal).
-          if [ "$fail" -eq "$total" ]; then echo "ALL pushes failed"; exit 1; fi
+          echo "summary refreshed=$((total-refresh_fail))/$total pushed=$pushed/$total refresh_fail=$refresh_fail push_fail=$push_fail"
+          if [ "$pushed" -eq 0 ]; then echo "no URL refreshed+warmed"; exit 1; fi
+          if [ "$refresh_fail" -gt 0 ] || [ "$push_fail" -gt 0 ]; then
+            echo "partial failure (job red; successful URLs were still warmed)"
+            exit 1
+          fi
 
       # A successful push only proves that Aliyun accepted a task. It does not
       # prove that a cached representation is decodable by WeChat. In particular,
