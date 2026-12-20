@@ -60,6 +60,7 @@ jobs:
       # prefetched. A failed refresh skips push for that URL only; successful
       # refreshes still prefetch immediately so a purged URL is not left cold.
       - name: Refresh then warm CDN URLs
+        id: cdn_refresh_warm
         run: |
           set -euo pipefail
           BASE="https://unit-price.herbert-dev.cn"
