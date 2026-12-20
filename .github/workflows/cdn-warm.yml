@@ -126,10 +126,11 @@ jobs:
             if push_url "$u"; then pushed=$((pushed+1)); else push_fail=$((push_fail+1)); fi
           done
           echo "summary refreshed=$((total-refresh_fail))/$total pushed=$pushed/$total refresh_fail=$refresh_fail push_fail=$push_fail"
+          echo "partial_failure=0" >> "$GITHUB_OUTPUT"
           if [ "$pushed" -eq 0 ]; then echo "no URL refreshed+warmed"; exit 1; fi
           if [ "$refresh_fail" -gt 0 ] || [ "$push_fail" -gt 0 ]; then
-            echo "partial failure (job red; successful URLs were still warmed)"
-            exit 1
+            echo "partial failure (job will fail after encoding probes)"
+            echo "partial_failure=1" >> "$GITHUB_OUTPUT"
           fi
 
       # A successful push only proves that Aliyun accepted a task. It does not
@@ -193,4 +194,10 @@ jobs:
             sleep 10
           done
           echo "CDN content-encoding verification failed"
+          exit 1
+
+      - name: Fail on partial refresh or warm
+        if: steps.cdn_refresh_warm.outputs.partial_failure == '1'
+        run: |
+          echo "partial refresh/warm failure (encoding probes already ran)"
           exit 1
